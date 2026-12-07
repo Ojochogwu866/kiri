@@ -809,6 +809,17 @@ name = "kiri-proto"
 version = "0.0.0"
 
 [[package]]
+name = "kiri-sandbox"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "kiri-image",
+ "serde_json",
+ "tar",
+ "ureq",
+]
+
+[[package]]
 name = "kiri-share-proto"
 version = "0.0.0"
 dependencies = [
