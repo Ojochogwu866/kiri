@@ -6,7 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
 
 use crate::{Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, Provider, ProviderSandbox, Result, State};
 
@@ -81,6 +85,10 @@ impl Keys {
     fn get(&self, provider: &str) -> Credential {
         self.0.get(provider).cloned().unwrap_or_default()
     }
+
+    pub fn has(&self, provider: &str) -> bool {
+        !self.get(provider).is_empty()
+    }
 }
 
 impl fmt::Debug for Keys {
@@ -89,9 +97,22 @@ impl fmt::Debug for Keys {
     }
 }
 
+#[derive(Debug, Clone)]
 struct Entry {
-    provider: &'static str,
+    provider: String,
     sandbox: ProviderSandbox,
+    image: Option<String>,
+    /// Seconds since the Unix epoch.
+    created: u64,
+}
+
+/// One sandbox as [`Service::list`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: SandboxId,
+    pub provider: String,
+    pub image: Option<String>,
+    pub created: u64,
 }
 
 pub struct Service {
@@ -99,6 +120,8 @@ pub struct Service {
     keys: Keys,
     hook: Option<Box<dyn Hook>>,
     sandboxes: Mutex<HashMap<SandboxId, Entry>>,
+    /// Where the sandboxes are kept between runs, when anywhere.
+    store: Option<PathBuf>,
 }
 
 impl fmt::Debug for Service {
@@ -113,12 +136,37 @@ impl fmt::Debug for Service {
 
 impl Service {
     pub fn new(keys: Keys) -> Self {
-        Self { providers: BTreeMap::new(), keys, hook: None, sandboxes: Mutex::default() }
+        Self { providers: BTreeMap::new(), keys, hook: None, sandboxes: Mutex::default(), store: None }
     }
 
-    pub fn with_provider(mut self, p: impl Provider + 'static) -> Self {
-        self.providers.insert(p.id(), Box::new(p));
+    pub fn with_provider(self, p: impl Provider + 'static) -> Self {
+        self.with_boxed(Box::new(p))
+    }
+
+    pub fn with_boxed(mut self, p: Box<dyn Provider>) -> Self {
+        self.providers.insert(p.id(), p);
         self
+    }
+
+    /// Keeps the sandboxes in `path` (JSON), loading those already there, so they outlive the process.
+    pub fn with_store(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        *self.table() = load(&path);
+        self.store = Some(path);
+        self
+    }
+
+    /// Every sandbox, oldest first; one whose provider is no longer set up is listed too.
+    pub fn list(&self) -> Vec<Listed> {
+        let mut out: Vec<Listed> =
+            self.table().iter().map(|(id, e)| Listed { id: id.clone(), provider: e.provider.clone(), image: e.image.clone(), created: e.created }).collect();
+        out.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        out
+    }
+
+    /// Whether a key is set for `provider`.
+    pub fn has_key(&self, provider: &str) -> bool {
+        self.keys.has(provider)
     }
 
     pub fn with_hook(mut self, hook: impl Hook + 'static) -> Self {
@@ -137,7 +185,9 @@ impl Service {
         require(p, &req.needs())?;
         let sandbox = p.create(&self.keys.get(p.id()), req)?;
         let id = SandboxId::fresh();
-        self.table().insert(id.clone(), Entry { provider: p.id(), sandbox });
+        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.table().insert(id.clone(), Entry { provider: p.id().to_owned(), sandbox, image: req.image.clone(), created });
+        self.save();
         Ok(id)
     }
 
@@ -171,6 +221,7 @@ impl Service {
         match p.destroy(&self.keys.get(p.id()), &sb) {
             Ok(()) | Err(Error::NotFound) => {
                 self.table().remove(id);
+                self.save();
                 Ok(())
             }
             Err(e) => Err(e),
@@ -203,14 +254,41 @@ impl Service {
         let (provider, sandbox) = {
             let table = self.table();
             let e = table.get(id).ok_or(Error::NotFound)?;
-            (e.provider, e.sandbox.clone())
+            (e.provider.clone(), e.sandbox.clone())
         };
-        Ok((self.provider(provider)?, sandbox))
+        Ok((self.provider(&provider)?, sandbox))
+    }
+
+    /// Writes the table out whole; a failed write leaves the last good one.
+    fn save(&self) {
+        let Some(path) = &self.store else { return };
+        let doc: Map<String, Value> = self
+            .table()
+            .iter()
+            .map(|(id, e)| (id.0.clone(), json!({ "provider": e.provider, "sandbox": e.sandbox.id, "image": e.image, "created": e.created })))
+            .collect();
+        let tmp = path.with_extension("json.tmp");
+        let _ = std::fs::write(&tmp, Value::Object(doc).to_string()).and_then(|()| std::fs::rename(&tmp, path));
     }
 
     fn table(&self) -> MutexGuard<'_, HashMap<SandboxId, Entry>> {
         self.sandboxes.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+fn load(path: &Path) -> HashMap<SandboxId, Entry> {
+    let Ok(Value::Object(doc)) = std::fs::read(path).map_err(drop).and_then(|b| serde_json::from_slice(&b).map_err(drop)) else { return HashMap::new() };
+    doc.into_iter()
+        .filter_map(|(id, v)| {
+            let entry = Entry {
+                provider: v["provider"].as_str()?.to_owned(),
+                sandbox: ProviderSandbox { id: v["sandbox"].as_str()?.to_owned() },
+                image: v["image"].as_str().map(str::to_owned),
+                created: v["created"].as_u64().unwrap_or(0),
+            };
+            Some((SandboxId::parse(&id)?, entry))
+        })
+        .collect()
 }
 
 fn require(p: &dyn Provider, needed: &Capabilities) -> Result<()> {
@@ -342,6 +420,24 @@ mod tests {
         assert_eq!(s.create("nope", &CreateRequest::default()), Err(Error::NotFound));
         assert_eq!(s.status(&SandboxId::parse("sbx_0000000000000000").unwrap()), Err(Error::NotFound));
         assert_eq!(SandboxId::parse("sbx_xyz"), None);
+    }
+
+    #[test]
+    fn sandboxes_outlive_the_service_through_its_store() {
+        let dir = std::env::temp_dir().join(format!("kiri-sandbox-store-{}", SandboxId::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sandboxes.json");
+        let s = service(Fake::default()).with_store(&path);
+        let req = CreateRequest { image: Some("alpine:3.22".into()), ..CreateRequest::default() };
+        let (a, b) = (s.create("fake", &req).unwrap(), s.create("fake", &CreateRequest::default()).unwrap());
+        s.destroy(&b).unwrap();
+        drop(s);
+        let again = service(Fake::default()).with_store(&path);
+        let listed = again.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((&listed[0].id, listed[0].provider.as_str(), listed[0].image.as_deref()), (&a, "fake", Some("alpine:3.22")));
+        assert_eq!(again.status(&a), Ok(State::Running));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

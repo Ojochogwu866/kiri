@@ -44,6 +44,7 @@ mod ops;
 pub(crate) mod ports;
 mod pulls;
 pub(crate) mod rofs;
+mod sandboxes;
 mod seccomp;
 mod seccomp_names;
 mod selinux;
