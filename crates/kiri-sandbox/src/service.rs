@@ -5,14 +5,17 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use crate::{Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, Provider, ProviderSandbox, Result, State};
+use crate::{
+    Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, Provider,
+    ProviderSandbox, Result, State,
+};
 
 /// Kiri's ID for a sandbox, the same shape on every provider: `sbx_` and 16 hex digits.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,14 +49,35 @@ impl fmt::Display for SandboxId {
 /// A call as the hook sees it, before any adapter does.
 #[derive(Debug)]
 pub enum Call<'a> {
-    Create { provider: &'a str, req: &'a CreateRequest },
-    Exec { id: &'a SandboxId, req: &'a ExecRequest },
-    ReadFile { id: &'a SandboxId, path: &'a str },
-    WriteFile { id: &'a SandboxId, path: &'a str, len: usize },
-    Status { id: &'a SandboxId },
-    Destroy { id: &'a SandboxId },
-    Pause { id: &'a SandboxId },
-    Resume { id: &'a SandboxId },
+    Create {
+        provider: &'a str,
+        req: &'a CreateRequest,
+    },
+    Exec {
+        id: &'a SandboxId,
+        req: &'a ExecRequest,
+    },
+    ReadFile {
+        id: &'a SandboxId,
+        path: &'a str,
+    },
+    WriteFile {
+        id: &'a SandboxId,
+        path: &'a str,
+        len: usize,
+    },
+    Status {
+        id: &'a SandboxId,
+    },
+    Destroy {
+        id: &'a SandboxId,
+    },
+    Pause {
+        id: &'a SandboxId,
+    },
+    Resume {
+        id: &'a SandboxId,
+    },
 }
 
 /// Runs before every call; an `Err` stops the call there. Governance attaches here later.
@@ -72,7 +96,10 @@ impl Keys {
 
     fn from_vars(vars: impl Iterator<Item = (String, String)>) -> Self {
         let key = |(k, v): (String, String)| {
-            let provider = k.strip_prefix("KIRI_SANDBOX_")?.strip_suffix("_KEY")?.to_ascii_lowercase();
+            let provider = k
+                .strip_prefix("KIRI_SANDBOX_")?
+                .strip_suffix("_KEY")?
+                .to_ascii_lowercase();
             (!provider.is_empty() && !v.is_empty()).then(|| (provider, Credential::new(v)))
         };
         Self(vars.filter_map(key).collect())
@@ -93,7 +120,9 @@ impl Keys {
 
 impl fmt::Debug for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Keys").field(&self.0.keys().collect::<Vec<_>>()).finish()
+        f.debug_tuple("Keys")
+            .field(&self.0.keys().collect::<Vec<_>>())
+            .finish()
     }
 }
 
@@ -136,7 +165,13 @@ impl fmt::Debug for Service {
 
 impl Service {
     pub fn new(keys: Keys) -> Self {
-        Self { providers: BTreeMap::new(), keys, hook: None, sandboxes: Mutex::default(), store: None }
+        Self {
+            providers: BTreeMap::new(),
+            keys,
+            hook: None,
+            sandboxes: Mutex::default(),
+            store: None,
+        }
     }
 
     pub fn with_provider(self, p: impl Provider + 'static) -> Self {
@@ -158,8 +193,16 @@ impl Service {
 
     /// Every sandbox, oldest first; one whose provider is no longer set up is listed too.
     pub fn list(&self) -> Vec<Listed> {
-        let mut out: Vec<Listed> =
-            self.table().iter().map(|(id, e)| Listed { id: id.clone(), provider: e.provider.clone(), image: e.image.clone(), created: e.created }).collect();
+        let mut out: Vec<Listed> = self
+            .table()
+            .iter()
+            .map(|(id, e)| Listed {
+                id: id.clone(),
+                provider: e.provider.clone(),
+                image: e.image.clone(),
+                created: e.created,
+            })
+            .collect();
         out.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         out
     }
@@ -185,8 +228,18 @@ impl Service {
         require(p, &req.needs())?;
         let sandbox = p.create(&self.keys.get(p.id()), req)?;
         let id = SandboxId::fresh();
-        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.table().insert(id.clone(), Entry { provider: p.id().to_owned(), sandbox, image: req.image.clone(), created });
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.table().insert(
+            id.clone(),
+            Entry {
+                provider: p.id().to_owned(),
+                sandbox,
+                image: req.image.clone(),
+                created,
+            },
+        );
         self.save();
         Ok(id)
     }
@@ -204,7 +257,11 @@ impl Service {
     }
 
     pub fn write_file(&self, id: &SandboxId, path: &str, data: &[u8]) -> Result<()> {
-        self.before(&Call::WriteFile { id, path, len: data.len() })?;
+        self.before(&Call::WriteFile {
+            id,
+            path,
+            len: data.len(),
+        })?;
         let (p, sb) = self.entry(id)?;
         p.write_file(&self.keys.get(p.id()), &sb, path, data)
     }
@@ -247,7 +304,10 @@ impl Service {
     }
 
     fn provider(&self, id: &str) -> Result<&dyn Provider> {
-        self.providers.get(id).map(|p| p.as_ref()).ok_or(Error::NotFound)
+        self.providers
+            .get(id)
+            .map(|p| p.as_ref())
+            .ok_or(Error::NotFound)
     }
 
     fn entry(&self, id: &SandboxId) -> Result<(&dyn Provider, ProviderSandbox)> {
@@ -268,7 +328,8 @@ impl Service {
             .map(|(id, e)| (id.0.clone(), json!({ "provider": e.provider, "sandbox": e.sandbox.id, "image": e.image, "created": e.created })))
             .collect();
         let tmp = path.with_extension("json.tmp");
-        let _ = std::fs::write(&tmp, Value::Object(doc).to_string()).and_then(|()| std::fs::rename(&tmp, path));
+        let _ = std::fs::write(&tmp, Value::Object(doc).to_string())
+            .and_then(|()| std::fs::rename(&tmp, path));
     }
 
     fn table(&self) -> MutexGuard<'_, HashMap<SandboxId, Entry>> {
@@ -277,12 +338,19 @@ impl Service {
 }
 
 fn load(path: &Path) -> HashMap<SandboxId, Entry> {
-    let Ok(Value::Object(doc)) = std::fs::read(path).map_err(drop).and_then(|b| serde_json::from_slice(&b).map_err(drop)) else { return HashMap::new() };
+    let Ok(Value::Object(doc)) = std::fs::read(path)
+        .map_err(drop)
+        .and_then(|b| serde_json::from_slice(&b).map_err(drop))
+    else {
+        return HashMap::new();
+    };
     doc.into_iter()
         .filter_map(|(id, v)| {
             let entry = Entry {
                 provider: v["provider"].as_str()?.to_owned(),
-                sandbox: ProviderSandbox { id: v["sandbox"].as_str()?.to_owned() },
+                sandbox: ProviderSandbox {
+                    id: v["sandbox"].as_str()?.to_owned(),
+                },
                 image: v["image"].as_str().map(str::to_owned),
                 created: v["created"].as_u64().unwrap_or(0),
             };
@@ -292,7 +360,9 @@ fn load(path: &Path) -> HashMap<SandboxId, Entry> {
 }
 
 fn require(p: &dyn Provider, needed: &Capabilities) -> Result<()> {
-    p.capabilities().missing(needed).map_or(Ok(()), |c| Err(Error::Unsupported(c)))
+    p.capabilities()
+        .missing(needed)
+        .map_or(Ok(()), |c| Err(Error::Unsupported(c)))
 }
 
 #[cfg(test)]
@@ -311,7 +381,10 @@ mod tests {
     impl Fake {
         fn saw(&self, cred: &Credential) {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.keys_seen.lock().unwrap().push(cred.secret().to_owned());
+            self.keys_seen
+                .lock()
+                .unwrap()
+                .push(cred.secret().to_owned());
         }
     }
 
@@ -324,17 +397,34 @@ mod tests {
         }
         fn create(&self, cred: &Credential, _: &CreateRequest) -> Result<ProviderSandbox> {
             self.saw(cred);
-            Ok(ProviderSandbox { id: "fake-1".into() })
+            Ok(ProviderSandbox {
+                id: "fake-1".into(),
+            })
         }
-        fn exec(&self, cred: &Credential, _: &ProviderSandbox, req: &ExecRequest) -> Result<ExecResult> {
+        fn exec(
+            &self,
+            cred: &Credential,
+            _: &ProviderSandbox,
+            req: &ExecRequest,
+        ) -> Result<ExecResult> {
             self.saw(cred);
-            Ok(ExecResult { exit_code: 0, stdout: req.cmd.join(" ").into_bytes(), stderr: vec![] })
+            Ok(ExecResult {
+                exit_code: 0,
+                stdout: req.cmd.join(" ").into_bytes(),
+                stderr: vec![],
+            })
         }
         fn read_file(&self, cred: &Credential, _: &ProviderSandbox, _: &str) -> Result<Vec<u8>> {
             self.saw(cred);
             Ok(vec![])
         }
-        fn write_file(&self, cred: &Credential, _: &ProviderSandbox, _: &str, _: &[u8]) -> Result<()> {
+        fn write_file(
+            &self,
+            cred: &Credential,
+            _: &ProviderSandbox,
+            _: &str,
+            _: &[u8],
+        ) -> Result<()> {
             self.saw(cred);
             Ok(())
         }
@@ -369,8 +459,14 @@ mod tests {
     fn a_request_needing_a_capability_the_provider_lacks_never_reaches_it() {
         let fake = Fake::default();
         let calls = fake.calls.clone();
-        let req = CreateRequest { gpu: Some("a10".into()), ..CreateRequest::default() };
-        assert_eq!(service(fake).create("fake", &req), Err(Error::Unsupported(Capability::Gpu)));
+        let req = CreateRequest {
+            gpu: Some("a10".into()),
+            ..CreateRequest::default()
+        };
+        assert_eq!(
+            service(fake).create("fake", &req),
+            Err(Error::Unsupported(Capability::Gpu))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
@@ -380,7 +476,10 @@ mod tests {
         let calls = fake.calls.clone();
         let s = service(fake);
         let id = s.create("fake", &CreateRequest::default()).unwrap();
-        assert_eq!(s.pause(&id), Err(Error::Unsupported(Capability::PauseResume)));
+        assert_eq!(
+            s.pause(&id),
+            Err(Error::Unsupported(Capability::PauseResume))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -390,7 +489,10 @@ mod tests {
         let calls = fake.calls.clone();
         let s = service(fake).with_hook(DenyExec);
         let id = s.create("fake", &CreateRequest::default()).unwrap();
-        assert_eq!(s.exec(&id, &ExecRequest::new(["true"])), Err(Error::Refused("no exec".into())));
+        assert_eq!(
+            s.exec(&id, &ExecRequest::new(["true"])),
+            Err(Error::Refused("no exec".into()))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -417,8 +519,14 @@ mod tests {
     #[test]
     fn unknown_providers_and_sandboxes_are_not_found() {
         let s = service(Fake::default());
-        assert_eq!(s.create("nope", &CreateRequest::default()), Err(Error::NotFound));
-        assert_eq!(s.status(&SandboxId::parse("sbx_0000000000000000").unwrap()), Err(Error::NotFound));
+        assert_eq!(
+            s.create("nope", &CreateRequest::default()),
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            s.status(&SandboxId::parse("sbx_0000000000000000").unwrap()),
+            Err(Error::NotFound)
+        );
         assert_eq!(SandboxId::parse("sbx_xyz"), None);
     }
 
@@ -428,21 +536,40 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sandboxes.json");
         let s = service(Fake::default()).with_store(&path);
-        let req = CreateRequest { image: Some("alpine:3.22".into()), ..CreateRequest::default() };
-        let (a, b) = (s.create("fake", &req).unwrap(), s.create("fake", &CreateRequest::default()).unwrap());
+        let req = CreateRequest {
+            image: Some("alpine:3.22".into()),
+            ..CreateRequest::default()
+        };
+        let (a, b) = (
+            s.create("fake", &req).unwrap(),
+            s.create("fake", &CreateRequest::default()).unwrap(),
+        );
         s.destroy(&b).unwrap();
         drop(s);
         let again = service(Fake::default()).with_store(&path);
         let listed = again.list();
         assert_eq!(listed.len(), 1);
-        assert_eq!((&listed[0].id, listed[0].provider.as_str(), listed[0].image.as_deref()), (&a, "fake", Some("alpine:3.22")));
+        assert_eq!(
+            (
+                &listed[0].id,
+                listed[0].provider.as_str(),
+                listed[0].image.as_deref()
+            ),
+            (&a, "fake", Some("alpine:3.22"))
+        );
         assert_eq!(again.status(&a), Ok(State::Running));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn keys_come_from_kiri_sandbox_vars_only() {
-        let vars = [("KIRI_SANDBOX_E2B_KEY", "e"), ("KIRI_SANDBOX_DAYTONA_KEY", "d"), ("KIRI_SANDBOX__KEY", "x"), ("E2B_API_KEY", "y"), ("KIRI_SANDBOX_MODAL_KEY", "")];
+        let vars = [
+            ("KIRI_SANDBOX_E2B_KEY", "e"),
+            ("KIRI_SANDBOX_DAYTONA_KEY", "d"),
+            ("KIRI_SANDBOX__KEY", "x"),
+            ("E2B_API_KEY", "y"),
+            ("KIRI_SANDBOX_MODAL_KEY", ""),
+        ];
         let keys = Keys::from_vars(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(format!("{keys:?}"), r#"Keys(["daytona", "e2b"])"#);
         assert_eq!(keys.get("e2b").secret(), "e");

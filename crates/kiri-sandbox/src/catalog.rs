@@ -21,18 +21,40 @@ pub struct Field {
 }
 
 const fn field(name: &'static str, label: &'static str) -> Field {
-    Field { name, label, secret: false }
+    Field {
+        name,
+        label,
+        secret: false,
+    }
 }
 
-const KEY_FIELD: Field = Field { name: KEY, label: "API key", secret: true };
-const BRIDGE_KEY: Field = Field { name: KEY, label: "Bridge token", secret: true };
+const KEY_FIELD: Field = Field {
+    name: KEY,
+    label: "API key",
+    secret: true,
+};
+const BRIDGE_KEY: Field = Field {
+    name: KEY,
+    label: "Bridge token",
+    secret: true,
+};
 
 /// Every provider Kiri knows, in the order the settings screen shows them.
-pub const PROVIDERS: &[(&str, &str)] =
-    &[("docker", "Docker"), ("e2b", "E2B"), ("daytona", "Daytona"), ("modal", "Modal"), ("vercel", "Vercel Sandbox"), ("cloudflare", "Cloudflare Sandbox")];
+pub const PROVIDERS: &[(&str, &str)] = &[
+    ("docker", "Docker"),
+    ("e2b", "E2B"),
+    ("daytona", "Daytona"),
+    ("modal", "Modal"),
+    ("vercel", "Vercel Sandbox"),
+    ("cloudflare", "Cloudflare Sandbox"),
+];
 
 const KEY_ONLY: &[Field] = &[KEY_FIELD];
-const VERCEL: &[Field] = &[KEY_FIELD, field("team", "Team ID"), field("project", "Project ID")];
+const VERCEL: &[Field] = &[
+    KEY_FIELD,
+    field("team", "Team ID"),
+    field("project", "Project ID"),
+];
 const BRIDGED: &[Field] = &[field("url", "Bridge URL"), BRIDGE_KEY];
 
 /// The fields `provider` needs; empty for one that needs none.
@@ -47,8 +69,21 @@ pub fn fields(provider: &str) -> &'static [Field] {
 
 /// `provider`, built from its plain settings; `None` while one it needs is missing.
 /// Docker reaches the engine at `docker_socket`, Kiri's own when Kiri hosts it.
-pub fn build(provider: &str, settings: &BTreeMap<String, String>, docker_socket: Option<&PathBuf>) -> Option<Box<dyn Provider>> {
-    let get = |k: &str| settings.get(k).map(|v| v.trim()).filter(|v| !v.is_empty()).map(str::to_owned);
+pub fn build(
+    provider: &str,
+    settings: &BTreeMap<String, String>,
+    docker_socket: Option<&PathBuf>,
+) -> Option<Box<dyn Provider>> {
+    let get = |k: &str| {
+        settings
+            .get(k)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    // No Docker adapter on Windows yet (a named pipe, not a socket).
+    #[cfg(not(unix))]
+    let _ = docker_socket;
     Some(match provider {
         #[cfg(unix)]
         "docker" => Box::new(crate::providers::Docker::new(docker_socket?.clone())),
@@ -74,14 +109,20 @@ mod tests {
         assert!(build("vercel", &s, None).is_none());
         s.insert("project".into(), "prj_1".into());
         assert_eq!(build("vercel", &s, None).map(|p| p.id()), Some("vercel"));
-        assert_eq!(build("e2b", &BTreeMap::new(), None).map(|p| p.id()), Some("e2b"));
+        assert_eq!(
+            build("e2b", &BTreeMap::new(), None).map(|p| p.id()),
+            Some("e2b")
+        );
         assert!(build("nope", &s, None).is_none());
     }
 
     #[test]
     fn every_listed_provider_has_its_key_field_marked_secret() {
         for (id, _) in PROVIDERS {
-            assert!(fields(id).iter().all(|f| f.secret == (f.name == KEY)), "{id}");
+            assert!(
+                fields(id).iter().all(|f| f.secret == (f.name == KEY)),
+                "{id}"
+            );
         }
     }
 }

@@ -32,15 +32,27 @@ fn daytona_passes_the_core_checks() {
 
 #[test]
 fn vercel_passes_the_core_checks() {
-    run(&Vercel::new(var("KIRI_SANDBOX_VERCEL_TEAM"), var("KIRI_SANDBOX_VERCEL_PROJECT")), "KIRI_SANDBOX_VERCEL_KEY");
+    run(
+        &Vercel::new(
+            var("KIRI_SANDBOX_VERCEL_TEAM"),
+            var("KIRI_SANDBOX_VERCEL_PROJECT"),
+        ),
+        "KIRI_SANDBOX_VERCEL_KEY",
+    );
 }
 
 #[test]
 fn modal_passes_the_core_checks() {
-    run(&Bridge::modal(var("KIRI_SANDBOX_MODAL_URL")), "KIRI_SANDBOX_MODAL_KEY");
+    run(
+        &Bridge::modal(var("KIRI_SANDBOX_MODAL_URL")),
+        "KIRI_SANDBOX_MODAL_KEY",
+    );
 }
 
 #[test]
 fn cloudflare_passes_the_core_checks() {
-    run(&Bridge::cloudflare(var("KIRI_SANDBOX_CLOUDFLARE_URL")), "KIRI_SANDBOX_CLOUDFLARE_KEY");
+    run(
+        &Bridge::cloudflare(var("KIRI_SANDBOX_CLOUDFLARE_URL")),
+        "KIRI_SANDBOX_CLOUDFLARE_KEY",
+    );
 }

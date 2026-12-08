@@ -1,22 +1,36 @@
 //! Secrets Kiri keeps for itself, such as sandbox providers' keys: in the
-//! login Keychain on macOS (generic passwords under one service per app,
-//! Kiri's and Kiri Dev's apart), elsewhere in a file only the user can read.
+//! login Keychain on macOS (generic passwords under one service per app),
+//! elsewhere in a file only the user can read. Kiri Dev keeps the file on macOS
+//! too: each local build is signed anew, and the Keychain asked for the login
+//! password at every rebuild, once per key.
 //! A secret never goes into a log, an event or a response.
 
 use std::io;
 
 /// The secret `name` holds in `group`, if any.
 pub fn get(group: &str, name: &str) -> Option<String> {
-    os::get(&service(group), name)
+    #[cfg(target_os = "macos")]
+    if !crate::flavor::dev() {
+        return keychain::get(&service(group), name);
+    }
+    file::get(&service(group), name)
 }
 
 /// Keeps `value` as `name` in `group`; an empty value removes it.
 pub fn set(group: &str, name: &str, value: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if !crate::flavor::dev() {
+        if value.is_empty() {
+            keychain::delete(&service(group), name);
+            return Ok(());
+        }
+        return keychain::set(&service(group), name, value);
+    }
     if value.is_empty() {
-        os::delete(&service(group), name);
+        file::delete(&service(group), name);
         Ok(())
     } else {
-        os::set(&service(group), name, value)
+        file::set(&service(group), name, value)
     }
 }
 
@@ -25,7 +39,7 @@ fn service(group: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-mod os {
+mod keychain {
     use std::ffi::c_void;
     use std::io;
     use std::ptr::null;
@@ -38,8 +52,21 @@ mod os {
         static kCFTypeDictionaryKeyCallBacks: u8;
         static kCFTypeDictionaryValueCallBacks: u8;
         static kCFBooleanTrue: Ref;
-        fn CFDictionaryCreate(alloc: Ref, keys: *const Ref, values: *const Ref, n: isize, kcb: *const u8, vcb: *const u8) -> Ref;
-        fn CFStringCreateWithBytes(alloc: Ref, bytes: *const u8, n: isize, encoding: u32, external: u8) -> Ref;
+        fn CFDictionaryCreate(
+            alloc: Ref,
+            keys: *const Ref,
+            values: *const Ref,
+            n: isize,
+            kcb: *const u8,
+            vcb: *const u8,
+        ) -> Ref;
+        fn CFStringCreateWithBytes(
+            alloc: Ref,
+            bytes: *const u8,
+            n: isize,
+            encoding: u32,
+            external: u8,
+        ) -> Ref;
         fn CFDataCreate(alloc: Ref, bytes: *const u8, n: isize) -> Ref;
         fn CFDataGetLength(d: Ref) -> isize;
         fn CFDataGetBytePtr(d: Ref) -> *const u8;
@@ -86,21 +113,39 @@ mod os {
         let values: Vec<Ref> = pairs.iter().map(|p| p.1).collect();
         // SAFETY: two arrays of n CF objects, with the CFType callbacks.
         Cf(unsafe {
-            CFDictionaryCreate(null(), keys.as_ptr(), values.as_ptr(), pairs.len() as isize, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks)
+            CFDictionaryCreate(
+                null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                pairs.len() as isize,
+                &raw const kCFTypeDictionaryKeyCallBacks,
+                &raw const kCFTypeDictionaryValueCallBacks,
+            )
         })
     }
 
     /// The item's class, service and account, the pairs every call starts from.
     fn item(service: &Cf, account: &Cf) -> Vec<(Ref, Ref)> {
         // SAFETY: reading the framework's constant keys.
-        unsafe { vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, service.0), (kSecAttrAccount, account.0)] }
+        unsafe {
+            vec![
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, service.0),
+                (kSecAttrAccount, account.0),
+            ]
+        }
     }
 
     pub fn get(service: &str, account: &str) -> Option<String> {
         let (service, account) = (string(service), string(account));
         let mut pairs = item(&service, &account);
         // SAFETY: reading the framework's constant keys.
-        pairs.extend(unsafe { [(kSecReturnData, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] });
+        pairs.extend(unsafe {
+            [
+                (kSecReturnData, kCFBooleanTrue),
+                (kSecMatchLimit, kSecMatchLimitOne),
+            ]
+        });
         let query = dict(&pairs);
         let mut out: Ref = null();
         // SAFETY: a query dictionary and a place for the result, which we then own.
@@ -114,7 +159,11 @@ mod os {
                 return None;
             }
             let n = CFDataGetLength(data.0) as usize;
-            if n == 0 { Vec::new() } else { std::slice::from_raw_parts(CFDataGetBytePtr(data.0), n).to_vec() }
+            if n == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(CFDataGetBytePtr(data.0), n).to_vec()
+            }
         };
         String::from_utf8(bytes).ok()
     }
@@ -144,8 +193,7 @@ mod os {
 }
 
 /// A JSON file in Kiri's state directory, readable by the user alone.
-#[cfg(not(target_os = "macos"))]
-mod os {
+mod file {
     use std::io;
     use std::path::PathBuf;
 
@@ -153,11 +201,17 @@ mod os {
 
     fn path() -> io::Result<PathBuf> {
         let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
-        Ok(PathBuf::from(home).join(crate::flavor::STATE.get()).join("secrets.json"))
+        Ok(PathBuf::from(home)
+            .join(crate::flavor::STATE.get())
+            .join("secrets.json"))
     }
 
     fn read() -> Map<String, Value> {
-        path().ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        path()
+            .ok()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     fn write(doc: Map<String, Value>) -> io::Result<()> {
@@ -173,12 +227,18 @@ mod os {
     }
 
     pub fn get(service: &str, account: &str) -> Option<String> {
-        read().get(service)?.get(account)?.as_str().map(str::to_owned)
+        read()
+            .get(service)?
+            .get(account)?
+            .as_str()
+            .map(str::to_owned)
     }
 
     pub fn set(service: &str, account: &str, value: &str) -> io::Result<()> {
         let mut doc = read();
-        let group = doc.entry(service).or_insert_with(|| Value::Object(Map::new()));
+        let group = doc
+            .entry(service)
+            .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(m) = group {
             m.insert(account.to_owned(), Value::String(value.to_owned()));
         }

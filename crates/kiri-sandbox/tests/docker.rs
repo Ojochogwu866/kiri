@@ -13,7 +13,11 @@ fn docker_passes_the_core_checks() {
         eprintln!("skipped: KIRI_SANDBOX_DOCKER_SOCKET is not set");
         return;
     };
-    let row = conformance::run(&Docker::new(socket), &Credential::default(), &CreateRequest::default());
+    let row = conformance::run(
+        &Docker::new(socket),
+        &Credential::default(),
+        &CreateRequest::default(),
+    );
     println!("{}", serde_json::to_string_pretty(&row.to_json()).unwrap());
     assert_ne!(row.label(), Label::Experimental, "{:#?}", row.core);
 }

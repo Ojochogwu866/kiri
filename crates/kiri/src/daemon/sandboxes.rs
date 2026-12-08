@@ -40,7 +40,11 @@ fn settings_path() -> io::Result<PathBuf> {
 
 /// Each provider's plain settings, by provider.
 fn settings() -> BTreeMap<String, BTreeMap<String, String>> {
-    settings_path().ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    settings_path()
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn save_settings(all: &BTreeMap<String, BTreeMap<String, String>>) -> io::Result<()> {
@@ -65,7 +69,11 @@ fn service() -> io::Result<Arc<Service>> {
         if let Some(k) = crate::secrets::get(SECRETS, id) {
             keys.set(id, kiri_sandbox::Credential::new(k));
         }
-        if let Some(p) = catalog::build(id, all.get(*id).unwrap_or(&BTreeMap::new()), socket.as_ref()) {
+        if let Some(p) = catalog::build(
+            id,
+            all.get(*id).unwrap_or(&BTreeMap::new()),
+            socket.as_ref(),
+        ) {
             built.push(p);
         }
     }
@@ -84,7 +92,10 @@ fn rebuild() {
 
 /// Whether the request is one of ours.
 pub(super) fn owns(path: &str) -> bool {
-    path == "/kiri/sandboxes" || path.starts_with("/kiri/sandboxes/") || path == "/kiri/sandbox-providers" || path.starts_with("/kiri/sandbox-providers/")
+    path == "/kiri/sandboxes"
+        || path.starts_with("/kiri/sandboxes/")
+        || path == "/kiri/sandbox-providers"
+        || path.starts_with("/kiri/sandbox-providers/")
 }
 
 pub(super) fn route(req: &Request, w: &mut UnixStream) -> io::Result<Next> {
@@ -110,13 +121,21 @@ pub(super) fn route(req: &Request, w: &mut UnixStream) -> io::Result<Next> {
             _ => reply(w, Err(Error::NotFound("no such route".into())), 200),
         };
     };
-    let Some(id) = SandboxId::parse(id) else { return reply(w, Err(Error::NotFound(format!("no such sandbox: {id}"))), 200) };
+    let Some(id) = SandboxId::parse(id) else {
+        return reply(
+            w,
+            Err(Error::NotFound(format!("no such sandbox: {id}"))),
+            200,
+        );
+    };
     match (m, action) {
         ("GET", None) => reply(w, describe(&s, &id), 200),
         ("DELETE", None) => reply(w, s.destroy(&id).map(|()| Value::Null).map_err(err), 204),
         ("POST", Some("exec")) => reply(w, exec(&s, &id, &req.body), 200),
         ("GET", Some("file")) => {
-            let Some(path) = req.query("path") else { return reply(w, Err(Error::BadRequest("path is required".into())), 200) };
+            let Some(path) = req.query("path") else {
+                return reply(w, Err(Error::BadRequest("path is required".into())), 200);
+            };
             match s.read_file(&id, path) {
                 Ok(data) => {
                     http::respond_with(w, 200, "application/octet-stream", "", &data)?;
@@ -126,8 +145,16 @@ pub(super) fn route(req: &Request, w: &mut UnixStream) -> io::Result<Next> {
             }
         }
         ("PUT", Some("file")) => {
-            let Some(path) = req.query("path") else { return reply(w, Err(Error::BadRequest("path is required".into())), 200) };
-            reply(w, s.write_file(&id, path, &req.body).map(|()| Value::Null).map_err(err), 204)
+            let Some(path) = req.query("path") else {
+                return reply(w, Err(Error::BadRequest("path is required".into())), 200);
+            };
+            reply(
+                w,
+                s.write_file(&id, path, &req.body)
+                    .map(|()| Value::Null)
+                    .map_err(err),
+                204,
+            )
         }
         _ => reply(w, Err(Error::NotFound("no such route".into())), 200),
     }
@@ -138,16 +165,27 @@ fn list(s: &Service) -> Vec<Value> {
 }
 
 fn describe(s: &Service, id: &SandboxId) -> Result<Value, Error> {
-    let l = s.list().into_iter().find(|l| &l.id == id).ok_or_else(|| Error::NotFound(format!("no such sandbox: {id}")))?;
+    let l = s
+        .list()
+        .into_iter()
+        .find(|l| &l.id == id)
+        .ok_or_else(|| Error::NotFound(format!("no such sandbox: {id}")))?;
     let state = s.status(id).map_err(err)?;
-    Ok(json!({ "id": id.as_str(), "provider": l.provider, "image": l.image, "created": l.created, "state": state_name(state) }))
+    Ok(
+        json!({ "id": id.as_str(), "provider": l.provider, "image": l.image, "created": l.created, "state": state_name(state) }),
+    )
 }
 
 fn create(s: &Service, body: &[u8]) -> Result<Value, Error> {
     let v: Value = serde_json::from_slice(body).map_err(|e| Error::BadRequest(e.to_string()))?;
-    let provider = v["provider"].as_str().ok_or_else(|| Error::BadRequest("provider is required".into()))?;
+    let provider = v["provider"]
+        .as_str()
+        .ok_or_else(|| Error::BadRequest("provider is required".into()))?;
     let req = CreateRequest {
-        image: v["image"].as_str().filter(|i| !i.is_empty()).map(str::to_owned),
+        image: v["image"]
+            .as_str()
+            .filter(|i| !i.is_empty())
+            .map(str::to_owned),
         env: strings(&v["env"]),
         timeout: v["timeout_secs"].as_u64().map(Duration::from_secs),
         ..CreateRequest::default()
@@ -158,7 +196,14 @@ fn create(s: &Service, body: &[u8]) -> Result<Value, Error> {
 
 fn exec(s: &Service, id: &SandboxId, body: &[u8]) -> Result<Value, Error> {
     let v: Value = serde_json::from_slice(body).map_err(|e| Error::BadRequest(e.to_string()))?;
-    let cmd: Vec<String> = v["cmd"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let cmd: Vec<String> = v["cmd"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
     if cmd.is_empty() {
         return Err(Error::BadRequest("cmd is required".into()));
     }
@@ -167,7 +212,9 @@ fn exec(s: &Service, id: &SandboxId, body: &[u8]) -> Result<Value, Error> {
     req.cwd = v["cwd"].as_str().map(str::to_owned);
     req.timeout = v["timeout_secs"].as_u64().map(Duration::from_secs);
     let r = s.exec(id, &req).map_err(err)?;
-    Ok(json!({ "exit_code": r.exit_code, "stdout": String::from_utf8_lossy(&r.stdout), "stderr": String::from_utf8_lossy(&r.stderr) }))
+    Ok(
+        json!({ "exit_code": r.exit_code, "stdout": String::from_utf8_lossy(&r.stdout), "stderr": String::from_utf8_lossy(&r.stderr) }),
+    )
 }
 
 /// Every provider, its fields (secrets as set or not, never their values) and whether it's ready to use.
@@ -209,17 +256,26 @@ fn set_provider(id: &str, body: &[u8]) -> Result<Value, Error> {
     if !catalog::PROVIDERS.iter().any(|(p, _)| *p == id) {
         return Err(Error::NotFound(format!("no such provider: {id}")));
     }
-    let v: Map<String, Value> = serde_json::from_slice(body).map_err(|e| Error::BadRequest(e.to_string()))?;
+    let v: Map<String, Value> =
+        serde_json::from_slice(body).map_err(|e| Error::BadRequest(e.to_string()))?;
     let mut all = settings();
     for (name, value) in &v {
-        let f = fields.iter().find(|f| f.name == name).ok_or_else(|| Error::BadRequest(format!("{id} has no field {name}")))?;
-        let value = value.as_str().ok_or_else(|| Error::BadRequest(format!("{name} must be a string")))?.trim();
+        let f = fields
+            .iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| Error::BadRequest(format!("{id} has no field {name}")))?;
+        let value = value
+            .as_str()
+            .ok_or_else(|| Error::BadRequest(format!("{name} must be a string")))?
+            .trim();
         if f.secret {
             crate::secrets::set(SECRETS, id, value).map_err(Error::Io)?;
         } else if value.is_empty() {
             all.entry(id.to_owned()).or_default().remove(f.name);
         } else {
-            all.entry(id.to_owned()).or_default().insert(f.name.to_owned(), value.to_owned());
+            all.entry(id.to_owned())
+                .or_default()
+                .insert(f.name.to_owned(), value.to_owned());
         }
     }
     all.retain(|_, m| !m.is_empty());
@@ -227,12 +283,21 @@ fn set_provider(id: &str, body: &[u8]) -> Result<Value, Error> {
     rebuild();
     let s = service().map_err(Error::Io)?;
     let mut doc = providers(&s);
-    let one = doc["providers"].as_array_mut().and_then(|a| a.iter_mut().find(|p| p["id"] == id)).map(Value::take);
+    let one = doc["providers"]
+        .as_array_mut()
+        .and_then(|a| a.iter_mut().find(|p| p["id"] == id))
+        .map(Value::take);
     Ok(one.unwrap_or(Value::Null))
 }
 
 fn strings(v: &Value) -> BTreeMap<String, String> {
-    v.as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default()
+    v.as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn state_name(s: State) -> &'static str {
@@ -249,8 +314,12 @@ fn err(e: kiri_sandbox::Error) -> Error {
     use kiri_sandbox::Error as E;
     match e {
         E::NotFound => Error::NotFound("not found".into()),
-        E::Unsupported(c) => Error::BadRequest(format!("the provider doesn't support {}", c.name())),
-        E::AuthFailed => Error::BadRequest("the provider refused its key; check it in Settings".into()),
+        E::Unsupported(c) => {
+            Error::BadRequest(format!("the provider doesn't support {}", c.name()))
+        }
+        E::AuthFailed => {
+            Error::BadRequest("the provider refused its key; check it in Settings".into())
+        }
         E::Refused(why) => Error::Forbidden(why),
         e => Error::Io(io::Error::other(e.to_string())),
     }
@@ -271,8 +340,14 @@ mod tests {
 
     #[test]
     fn provider_errors_map_to_http_ones() {
-        assert!(matches!(err(kiri_sandbox::Error::NotFound), Error::NotFound(_)));
-        assert!(matches!(err(kiri_sandbox::Error::AuthFailed), Error::BadRequest(_)));
+        assert!(matches!(
+            err(kiri_sandbox::Error::NotFound),
+            Error::NotFound(_)
+        ));
+        assert!(matches!(
+            err(kiri_sandbox::Error::AuthFailed),
+            Error::BadRequest(_)
+        ));
         assert!(matches!(err(kiri_sandbox::Error::Timeout), Error::Io(_)));
     }
 }

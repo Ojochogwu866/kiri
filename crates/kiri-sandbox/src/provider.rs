@@ -1,6 +1,9 @@
 //! The adapter trait: one implementation per provider.
 
-use crate::{Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, ProviderSandbox, Result, State};
+use crate::{
+    Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult,
+    ProviderSandbox, Result, State,
+};
 
 /// Turns Kiri's sandbox calls into one provider's API. It holds no policy and stores no keys.
 pub trait Provider: Send + Sync {
@@ -10,9 +13,20 @@ pub trait Provider: Send + Sync {
     fn capabilities(&self) -> Capabilities;
 
     fn create(&self, cred: &Credential, req: &CreateRequest) -> Result<ProviderSandbox>;
-    fn exec(&self, cred: &Credential, sb: &ProviderSandbox, req: &ExecRequest) -> Result<ExecResult>;
+    fn exec(
+        &self,
+        cred: &Credential,
+        sb: &ProviderSandbox,
+        req: &ExecRequest,
+    ) -> Result<ExecResult>;
     fn read_file(&self, cred: &Credential, sb: &ProviderSandbox, path: &str) -> Result<Vec<u8>>;
-    fn write_file(&self, cred: &Credential, sb: &ProviderSandbox, path: &str, data: &[u8]) -> Result<()>;
+    fn write_file(
+        &self,
+        cred: &Credential,
+        sb: &ProviderSandbox,
+        path: &str,
+        data: &[u8],
+    ) -> Result<()>;
     fn status(&self, cred: &Credential, sb: &ProviderSandbox) -> Result<State>;
     fn destroy(&self, cred: &Credential, sb: &ProviderSandbox) -> Result<()>;
 

@@ -7,13 +7,16 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use super::{bad, check, enc, http};
-use crate::{Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, Provider, ProviderSandbox, Result, State};
+use crate::{
+    Capabilities, Capability, CreateRequest, Credential, Error, ExecRequest, ExecResult, Provider,
+    ProviderSandbox, Result, State,
+};
 
 const API: &str = "https://api.e2b.app";
 const DOMAIN: &str = "e2b.app";
 const TEMPLATE: &str = "base";
 const ENVD_PORT: u16 = 49983;
-const TTL_SECS: u64 = 300;
+const TTL_SECS: u64 = 30 * 60;
 /// `Authorization: Basic base64("user:")`, envd's default user.
 const USER_AUTH: &str = "Basic dXNlcjo=";
 
@@ -38,36 +41,77 @@ impl Default for E2b {
 
 impl E2b {
     pub fn new(api: impl Into<String>) -> Self {
-        Self { api: api.into().trim_end_matches('/').to_owned(), envd: Mutex::default() }
+        Self {
+            api: api.into().trim_end_matches('/').to_owned(),
+            envd: Mutex::default(),
+        }
     }
 
-    fn api(&self, cred: &Credential, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
-        http::json(method, &format!("{}{path}", self.api), &[("X-API-Key", cred.secret())], body)
+    fn api(
+        &self,
+        cred: &Credential,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        http::json(
+            method,
+            &format!("{}{path}", self.api),
+            &[("X-API-Key", cred.secret())],
+            body,
+        )
     }
 
     fn remember(&self, v: &Value) -> Result<String> {
-        let id = v["sandboxID"].as_str().ok_or_else(|| bad("E2B answered no sandboxID"))?.to_owned();
+        let id = v["sandboxID"]
+            .as_str()
+            .ok_or_else(|| bad("E2B answered no sandboxID"))?
+            .to_owned();
         let envd = Envd {
             token: v["envdAccessToken"].as_str().map(str::to_owned),
             domain: v["domain"].as_str().unwrap_or(DOMAIN).to_owned(),
         };
-        self.envd.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), envd);
+        self.envd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), envd);
         Ok(id)
     }
 
     fn envd(&self, cred: &Credential, id: &str) -> Result<(String, Option<String>)> {
-        let known = self.envd.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
+        let known = self
+            .envd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned();
         let envd = match known {
             Some(e) => e,
             None => {
                 self.remember(&self.api(cred, "GET", &format!("/sandboxes/{id}"), None)?)?;
-                self.envd.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned().ok_or(Error::NotFound)?
+                self.envd
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    .cloned()
+                    .ok_or(Error::NotFound)?
             }
         };
-        Ok((format!("https://{ENVD_PORT}-{id}.{}", envd.domain), envd.token))
+        Ok((
+            format!("https://{ENVD_PORT}-{id}.{}", envd.domain),
+            envd.token,
+        ))
     }
 
-    fn envd_send(&self, cred: &Credential, id: &str, method: &str, path: &str, extra: &[(&str, &str)], body: Option<(&str, Vec<u8>)>) -> Result<(u16, Vec<u8>)> {
+    fn envd_send(
+        &self,
+        cred: &Credential,
+        id: &str,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<(u16, Vec<u8>)> {
         let (base, token) = self.envd(cred, id)?;
         let mut headers = vec![("Authorization", USER_AUTH)];
         if let Some(t) = token.as_deref() {
@@ -97,34 +141,71 @@ impl Provider for E2b {
             "envVars": req.env,
         });
         let v = self.api(cred, "POST", "/v2/sandboxes", Some(&body))?;
-        Ok(ProviderSandbox { id: self.remember(&v)? })
+        Ok(ProviderSandbox {
+            id: self.remember(&v)?,
+        })
     }
 
-    fn exec(&self, cred: &Credential, sb: &ProviderSandbox, req: &ExecRequest) -> Result<ExecResult> {
+    fn exec(
+        &self,
+        cred: &Credential,
+        sb: &ProviderSandbox,
+        req: &ExecRequest,
+    ) -> Result<ExecResult> {
         let (cmd, args) = req.cmd.split_first().ok_or_else(|| bad("empty command"))?;
         let mut process = json!({ "cmd": cmd, "args": args, "envs": req.env });
         if let Some(cwd) = &req.cwd {
             process["cwd"] = json!(cwd);
         }
         let deadline = req.timeout.map(|t| t.as_millis().to_string());
-        let mut headers = vec![("Connect-Protocol-Version", "1"), ("Keepalive-Ping-Interval", "50")];
+        let mut headers = vec![
+            ("Connect-Protocol-Version", "1"),
+            ("Keepalive-Ping-Interval", "50"),
+        ];
         if let Some(ms) = deadline.as_deref() {
             headers.push(("Connect-Timeout-Ms", ms));
         }
         let body = envelope(&json!({ "process": process, "stdin": false }));
-        let (status, out) = self.envd_send(cred, &sb.id, "POST", "/process.Process/Start", &headers, Some(("application/connect+json", body)))?;
+        let (status, out) = self.envd_send(
+            cred,
+            &sb.id,
+            "POST",
+            "/process.Process/Start",
+            &headers,
+            Some(("application/connect+json", body)),
+        )?;
         check(status, &out)?;
         read_events(&out)
     }
 
     fn read_file(&self, cred: &Credential, sb: &ProviderSandbox, path: &str) -> Result<Vec<u8>> {
-        let (status, out) = self.envd_send(cred, &sb.id, "GET", &format!("/files?path={}", enc(path)), &[], None)?;
+        let (status, out) = self.envd_send(
+            cred,
+            &sb.id,
+            "GET",
+            &format!("/files?path={}", enc(path)),
+            &[],
+            None,
+        )?;
         check(status, &out)?;
         Ok(out)
     }
 
-    fn write_file(&self, cred: &Credential, sb: &ProviderSandbox, path: &str, data: &[u8]) -> Result<()> {
-        let (status, out) = self.envd_send(cred, &sb.id, "POST", &format!("/files?path={}", enc(path)), &[], Some(("application/octet-stream", data.to_vec())))?;
+    fn write_file(
+        &self,
+        cred: &Credential,
+        sb: &ProviderSandbox,
+        path: &str,
+        data: &[u8],
+    ) -> Result<()> {
+        let (status, out) = self.envd_send(
+            cred,
+            &sb.id,
+            "POST",
+            &format!("/files?path={}", enc(path)),
+            &[],
+            Some(("application/octet-stream", data.to_vec())),
+        )?;
         check(status, &out)
     }
 
@@ -142,16 +223,25 @@ impl Provider for E2b {
 
     fn destroy(&self, cred: &Credential, sb: &ProviderSandbox) -> Result<()> {
         self.api(cred, "DELETE", &format!("/sandboxes/{}", sb.id), None)?;
-        self.envd.lock().unwrap_or_else(|e| e.into_inner()).remove(&sb.id);
+        self.envd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&sb.id);
         Ok(())
     }
 
     fn pause(&self, cred: &Credential, sb: &ProviderSandbox) -> Result<()> {
-        self.api(cred, "POST", &format!("/sandboxes/{}/pause", sb.id), None).map(drop)
+        self.api(cred, "POST", &format!("/sandboxes/{}/pause", sb.id), None)
+            .map(drop)
     }
 
     fn resume(&self, cred: &Credential, sb: &ProviderSandbox) -> Result<()> {
-        let v = self.api(cred, "POST", &format!("/v2/sandboxes/{}/connect", sb.id), Some(&json!({ "timeout": TTL_SECS })))?;
+        let v = self.api(
+            cred,
+            "POST",
+            &format!("/v2/sandboxes/{}/connect", sb.id),
+            Some(&json!({ "timeout": TTL_SECS })),
+        )?;
         self.remember(&v).map(drop)
     }
 }
@@ -180,12 +270,17 @@ fn read_events(mut b: &[u8]) -> Result<ExecResult> {
         } else if let Some(data) = v["event"].get("data") {
             for (key, out) in [("stdout", &mut stdout), ("stderr", &mut stderr)] {
                 if let Some(text) = data[key].as_str() {
-                    out.extend(kiri_image::b64::decode(text).ok_or_else(|| bad("envd sent bad base64"))?);
+                    out.extend(
+                        kiri_image::b64::decode(text).ok_or_else(|| bad("envd sent bad base64"))?,
+                    );
                 }
             }
         } else if let Some(end) = v["event"].get("end") {
             // envd also fills `error` for a plain non-zero exit; it only matters when the process never exited.
-            if let Some(e) = end["error"].as_str().filter(|e| !e.is_empty() && end["exited"] != true) {
+            if let Some(e) = end["error"]
+                .as_str()
+                .filter(|e| !e.is_empty() && end["exited"] != true)
+            {
                 return Err(bad(e));
             }
             exit = Some(end["exitCode"].as_i64().unwrap_or(0));
@@ -193,7 +288,11 @@ fn read_events(mut b: &[u8]) -> Result<ExecResult> {
         b = &b[end..];
     }
     let exit_code = exit.ok_or_else(|| bad("envd closed the stream before the process ended"))?;
-    Ok(ExecResult { exit_code, stdout, stderr })
+    Ok(ExecResult {
+        exit_code,
+        stdout,
+        stderr,
+    })
 }
 
 fn connect_error(e: &Value) -> Error {
@@ -203,7 +302,10 @@ fn connect_error(e: &Value) -> Error {
         "not_found" => Error::NotFound,
         "unauthenticated" | "permission_denied" => Error::AuthFailed,
         "resource_exhausted" => Error::RateLimited { retry_after: None },
-        code => Error::Provider { status: 0, message: format!("{code}: {message}") },
+        code => Error::Provider {
+            status: 0,
+            message: format!("{code}: {message}"),
+        },
     }
 }
 
@@ -220,30 +322,55 @@ mod tests {
     #[test]
     fn a_process_stream_folds_into_one_result() {
         let mut raw = frame(0, json!({ "event": { "start": { "pid": 7 } } }));
-        raw.extend(frame(0, json!({ "event": { "data": { "stdout": kiri_image::b64::encode(b"hi\n") } } })));
-        raw.extend(frame(0, json!({ "event": { "data": { "stderr": kiri_image::b64::encode(b"oops\n") } } })));
+        raw.extend(frame(
+            0,
+            json!({ "event": { "data": { "stdout": kiri_image::b64::encode(b"hi\n") } } }),
+        ));
+        raw.extend(frame(
+            0,
+            json!({ "event": { "data": { "stderr": kiri_image::b64::encode(b"oops\n") } } }),
+        ));
         raw.extend(frame(0, json!({ "event": { "end": { "exitCode": 3, "exited": true, "status": "exit status 3" } } })));
         raw.extend(frame(2, json!({})));
-        assert_eq!(read_events(&raw).unwrap(), ExecResult { exit_code: 3, stdout: b"hi\n".to_vec(), stderr: b"oops\n".to_vec() });
+        assert_eq!(
+            read_events(&raw).unwrap(),
+            ExecResult {
+                exit_code: 3,
+                stdout: b"hi\n".to_vec(),
+                stderr: b"oops\n".to_vec()
+            }
+        );
     }
 
     #[test]
     fn a_zero_exit_code_is_left_out_of_the_json() {
-        let raw = frame(0, json!({ "event": { "end": { "exited": true, "status": "exit status 0" } } }));
+        let raw = frame(
+            0,
+            json!({ "event": { "end": { "exited": true, "status": "exit status 0" } } }),
+        );
         assert_eq!(read_events(&raw).unwrap().exit_code, 0);
     }
 
     #[test]
     fn a_non_zero_exit_is_a_result_not_an_error() {
-        let raw = frame(0, json!({ "event": { "end": { "exitCode": 3, "exited": true, "error": "exit status 3" } } }));
+        let raw = frame(
+            0,
+            json!({ "event": { "end": { "exitCode": 3, "exited": true, "error": "exit status 3" } } }),
+        );
         assert_eq!(read_events(&raw).unwrap().exit_code, 3);
-        let raw = frame(0, json!({ "event": { "end": { "exited": false, "error": "signal: killed" } } }));
+        let raw = frame(
+            0,
+            json!({ "event": { "end": { "exited": false, "error": "signal: killed" } } }),
+        );
         assert!(read_events(&raw).is_err());
     }
 
     #[test]
     fn stream_errors_map_to_the_shared_set() {
-        let raw = frame(2, json!({ "error": { "code": "deadline_exceeded", "message": "too slow" } }));
+        let raw = frame(
+            2,
+            json!({ "error": { "code": "deadline_exceeded", "message": "too slow" } }),
+        );
         assert_eq!(read_events(&raw), Err(Error::Timeout));
         assert!(read_events(&[]).is_err());
     }

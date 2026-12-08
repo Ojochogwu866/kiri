@@ -26,7 +26,12 @@ fn check(status: u16, body: &[u8]) -> Result<()> {
     let message = || {
         serde_json::from_slice::<Value>(body)
             .ok()
-            .and_then(|v| v["message"].as_str().or(v["error"]["message"].as_str()).map(str::to_owned))
+            .and_then(|v| {
+                v["message"]
+                    .as_str()
+                    .or(v["error"]["message"].as_str())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned())
     };
     match status {
@@ -34,7 +39,10 @@ fn check(status: u16, body: &[u8]) -> Result<()> {
         404 => Err(Error::NotFound),
         401 | 403 => Err(Error::AuthFailed),
         429 => Err(Error::RateLimited { retry_after: None }),
-        _ => Err(Error::Provider { status, message: message() }),
+        _ => Err(Error::Provider {
+            status,
+            message: message(),
+        }),
     }
 }
 
@@ -42,7 +50,9 @@ fn check(status: u16, body: &[u8]) -> Result<()> {
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -53,14 +63,22 @@ fn io(e: std::io::Error) -> Error {
 }
 
 fn bad(message: &str) -> Error {
-    Error::Provider { status: 0, message: message.to_owned() }
+    Error::Provider {
+        status: 0,
+        message: message.to_owned(),
+    }
 }
 
 /// A random lowercase hex name for things a provider wants us to name.
 fn nonce() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    );
     format!("{:016x}", h.finish())
 }
 
@@ -70,8 +88,17 @@ mod tests {
 
     #[test]
     fn errors_map_to_the_shared_set() {
-        assert_eq!(check(404, b"{\"message\":\"No such container\"}"), Err(Error::NotFound));
-        assert_eq!(check(409, b"{\"message\":\"is paused\"}"), Err(Error::Provider { status: 409, message: "is paused".into() }));
+        assert_eq!(
+            check(404, b"{\"message\":\"No such container\"}"),
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            check(409, b"{\"message\":\"is paused\"}"),
+            Err(Error::Provider {
+                status: 409,
+                message: "is paused".into()
+            })
+        );
         assert_eq!(check(401, b""), Err(Error::AuthFailed));
         assert_eq!(check(304, b""), Ok(()));
     }

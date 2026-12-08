@@ -101,7 +101,10 @@ impl ExecRequest {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self { cmd: cmd.into_iter().map(Into::into).collect(), ..Self::default() }
+        Self {
+            cmd: cmd.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
     }
 }
 
@@ -141,7 +144,11 @@ impl Credential {
 
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_empty() { "Credential(none)" } else { "Credential(..)" })
+        f.write_str(if self.0.is_empty() {
+            "Credential(none)"
+        } else {
+            "Credential(..)"
+        })
     }
 }
 
@@ -156,12 +163,17 @@ pub enum Error {
     Unsupported(Capability),
     NotFound,
     AuthFailed,
-    RateLimited { retry_after: Option<Duration> },
+    RateLimited {
+        retry_after: Option<Duration>,
+    },
     Timeout,
     /// The hook stopped the call before any adapter saw it.
     Refused(String),
     /// Anything else the provider answered; `status` is 0 when no HTTP answer came back.
-    Provider { status: u16, message: String },
+    Provider {
+        status: u16,
+        message: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -170,12 +182,16 @@ impl fmt::Display for Error {
             Self::Unsupported(c) => write!(f, "unsupported: {}", c.name()),
             Self::NotFound => f.write_str("not found"),
             Self::AuthFailed => f.write_str("the provider refused the key"),
-            Self::RateLimited { retry_after: Some(d) } => write!(f, "rate limited, retry in {}s", d.as_secs()),
+            Self::RateLimited {
+                retry_after: Some(d),
+            } => write!(f, "rate limited, retry in {}s", d.as_secs()),
             Self::RateLimited { retry_after: None } => f.write_str("rate limited"),
             Self::Timeout => f.write_str("timed out"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Provider { status: 0, message } => write!(f, "provider: {message}"),
-            Self::Provider { status, message } => write!(f, "provider answered {status}: {message}"),
+            Self::Provider { status, message } => {
+                write!(f, "provider answered {status}: {message}")
+            }
         }
     }
 }
